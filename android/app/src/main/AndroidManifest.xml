@@ -47,6 +47,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Digital assistant app: lets Settings → Default apps → Digital assistant pick
+                 MyAgent, so holding the side key (also on the lock screen) opens it talking -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- QR login links: https://agent.kaxtus.com/voice?app=…&token=… -->
             <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />

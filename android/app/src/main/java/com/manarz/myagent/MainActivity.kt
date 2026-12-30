@@ -65,6 +65,7 @@ import com.manarz.myagent.core.CrashReporter
 import com.manarz.myagent.core.Events
 import com.manarz.myagent.core.ReportClient
 import com.manarz.myagent.core.ServerConfig
+import com.manarz.myagent.core.Beacon
 import com.manarz.myagent.core.Target
 import com.manarz.myagent.home.Detent
 import com.manarz.myagent.home.HomeScreen
@@ -107,6 +108,7 @@ class MainActivity : ComponentActivity() {
         deepLink = linkFrom(intent)
         PushModule.handleLaunch(intent, cold = true)
         testHooks(intent)
+        if (savedInstanceState == null) assist(intent)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Stage, surface = Stage)) {
                 Root(deepLink) { deepLink = null }
@@ -118,6 +120,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         PushModule.handleLaunch(intent, cold = false)
         testHooks(intent)
+        assist(intent)
         linkFrom(intent)?.let { deepLink = it }
         if (intent.getBooleanExtra(EXTRA_SCREENPIPE, false)) Events.post(AppEvent.ShowScreenpipe(present = false))
     }
@@ -128,6 +131,18 @@ class MainActivity : ComponentActivity() {
         ReportClient.flush()
         thread(name = "config-sync") { ServerConfig.sync() }
         PushModule.reregister()
+    }
+
+    /**
+     * Side-key hold / assistant gesture (MyAgent is the Digital assistant app):
+     * open straight into a conversation, like the Talk button. A second hold
+     * while already talking leaves the conversation running.
+     */
+    private fun assist(i: Intent?) {
+        if (i?.action != Intent.ACTION_ASSIST) return
+        Beacon.send("assist-launch")
+        if (!Target.current().hasToken) return
+        com.manarz.myagent.voice.GadkVoice.start()
     }
 
     /** DEBUG builds only: `--es feed_wav <path to 16 kHz mono PCM16 WAV>` speaks it into a new conversation. */
