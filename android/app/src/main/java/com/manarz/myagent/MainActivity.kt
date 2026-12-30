@@ -102,6 +102,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Stage.toArgb()))
         super.onCreate(savedInstanceState)
+        // The assistant gesture belongs to the compact panel. Android remembers the
+        // assist activity chosen at selection time (Settings.Secure.assistant), so a
+        // phone that picked MyAgent on build 6 still targets THIS activity: hand off.
+        if (intent?.action == Intent.ACTION_ASSIST) {
+            startActivity(Intent(this, com.manarz.myagent.assist.AssistActivity::class.java)
+                .setAction(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            finish(); return
+        }
         launchFileChooser = { fileChooser.launch(it) }
         askFirstRunPermissions()
         deepLink = linkFrom(intent)
@@ -116,6 +124,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_ASSIST) {
+            startActivity(Intent(this, com.manarz.myagent.assist.AssistActivity::class.java)
+                .setAction(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            moveTaskToBack(true)
+            return
+        }
         PushModule.handleLaunch(intent, cold = false)
         testHooks(intent)
         linkFrom(intent)?.let { deepLink = it }
