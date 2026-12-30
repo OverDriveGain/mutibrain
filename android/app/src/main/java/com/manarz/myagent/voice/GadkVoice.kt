@@ -80,6 +80,15 @@ object GadkVoice {
     val outLevel: StateFlow<Float> get() = _outLevel
 
     data class Move(val name: String, val duration: Double?)
+    /** One line of the running conversation (the compact assistant panel shows these). */
+    data class Line(val user: Boolean, val text: String)
+    private val _lines = MutableStateFlow<List<Line>>(emptyList())
+    val lines: StateFlow<List<Line>> get() = _lines
+    private var userLineOpen = false        // the user's words are still being transcribed
+    private var agentLineOpen = false       // the agent's reply is still streaming
+    private var geminiReady = false
+    private val pendingText = mutableListOf<String>()
+
     private val _moves = MutableSharedFlow<Move>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val moves: SharedFlow<Move> get() = _moves
     /** ask_the_brain fired — the home refreshes /pending a beat later. */
@@ -110,6 +119,27 @@ object GadkVoice {
 
     fun toggle() = if (_active.value) stop() else start()
 
+    /**
+     * A typed message into the live conversation (the compact panel's text field).
+     * Starts a conversation if none is running; queued until Gemini is connected.
+     */
+    fun sendText(text: String) {
+        val s = text.trim()
+        if (s.isEmpty()) return
+        if (!_active.value) start()
+        if (!_active.value) return
+        _lines.value = _lines.value + Line(true, s); userLineOpen = false; agentLineOpen = false
+        Beacon.send("typed-${s.length}")
+        if (!geminiReady || !sendContent(s)) pendingText += s
+    }
+
+    private fun sendContent(s: String): Boolean {
+        val w = ws ?: return false
+        val msg = JSONObject().put("content", JSONObject().put("role", "user")
+            .put("parts", org.json.JSONArray().put(JSONObject().put("text", s))))
+        return w.send(msg.toString())
+    }
+
     // ---------------------------------------------------------------- control
 
     fun start() {
@@ -123,6 +153,7 @@ object GadkVoice {
         }
         val my = epoch.incrementAndGet()
         _active.value = true; _caption.value = ""; _answering.value = false
+        _lines.value = emptyList(); userLineOpen = false; agentLineOpen = false; geminiReady = false
         newAgentTurn = true; turnDone = true
         _stageText.value = "Connecting to server…"
         _connectStage.value = "loaded25"
@@ -140,6 +171,7 @@ object GadkVoice {
         epoch.incrementAndGet()
         turnDone = true
         _active.value = false; _answering.value = false; _caption.value = ""
+        geminiReady = false; pendingText.clear()
         if (!_stageText.value.startsWith("✗")) _stageText.value = ""
         _connectStage.value = ""; _micLevel.value = 0f; _outLevel.value = 0f
         ws?.let { runCatching { it.send("{\"close\":true}"); it.close(1000, null) } }
@@ -411,7 +443,11 @@ object GadkVoice {
             when (st) {
                 "server_connected" -> _stageText.value = "✓ Server up — connecting to Google…"
                 "gemini_connecting" -> { _stageText.value = "✓ Server up · Google connecting…"; _connectStage.value = "loaded99" }
-                "gemini_connected" -> { _stageText.value = ""; _connectStage.value = "" }
+                "gemini_connected" -> {
+                    _stageText.value = ""; _connectStage.value = ""
+                    geminiReady = true
+                    pendingText.toList().also { pendingText.clear() }.forEach { sendContent(it) }
+                }
             }
             return
         }
@@ -444,15 +480,30 @@ object GadkVoice {
                 }
             }
         }
+        ev.optJSONObject("inputTranscription")?.let { it ->
+            val t = it.optString("text")
+            if (t.isNotEmpty()) {
+                val l = _lines.value
+                _lines.value = if (userLineOpen && l.lastOrNull()?.user == true)
+                    l.dropLast(1) + Line(true, if (it.optBoolean("finished")) t.trim() else l.last().text + t)
+                else l + Line(true, t.trim())
+                userLineOpen = !it.optBoolean("finished")
+            }
+        }
         ev.optJSONObject("outputTranscription")?.let { ot ->
             val t = ot.optString("text")
             if (t.isNotEmpty()) {
                 if (newAgentTurn) { _caption.value = ""; newAgentTurn = false }
                 _caption.value = if (ot.optBoolean("finished")) t else _caption.value + t
                 _answering.value = true
+                userLineOpen = false
+                val l = _lines.value
+                val line = Line(false, _caption.value.trim())
+                _lines.value = (if (agentLineOpen && l.lastOrNull()?.user == false) l.dropLast(1) else l) + line
+                agentLineOpen = true
             }
         }
-        if (ev.optBoolean("turnComplete")) { turnDone = true; newAgentTurn = true; settleAnswering() }
+        if (ev.optBoolean("turnComplete")) { turnDone = true; newAgentTurn = true; agentLineOpen = false; settleAnswering() }
     }
 
     /** Music tools: play (hand-off or keep_listening) and transport control. */
