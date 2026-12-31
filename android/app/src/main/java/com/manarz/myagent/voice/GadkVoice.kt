@@ -84,8 +84,14 @@ object GadkVoice {
     data class Line(val user: Boolean, val text: String)
     private val _lines = MutableStateFlow<List<Line>>(emptyList())
     val lines: StateFlow<List<Line>> get() = _lines
-    private var userLineOpen = false        // the user's words are still being transcribed
-    private var agentLineOpen = false       // the agent's reply is still streaming
+    // The chat bubble each side's transcript is writing into (index into _lines, -1 = none).
+    // A turn's `finished` transcript is the WHOLE turn's text again, and it often lands late —
+    // the user's after the agent has started answering, the agent's after turnComplete — so it
+    // must REPLACE the bubble it belongs to, never become a second copy (side-key panel showed
+    // messages twice, 2026-12-31).
+    private var userIdx = -1                // the user's bubble still awaiting its final text
+    private var userTakesPartials = false   // the user's words are still being transcribed
+    private var agentIdx = -1               // the agent's reply bubble that is still streaming
     private var geminiReady = false
     private val pendingText = mutableListOf<String>()
 
@@ -128,7 +134,8 @@ object GadkVoice {
         if (s.isEmpty()) return
         if (!_active.value) start()
         if (!_active.value) return
-        _lines.value = _lines.value + Line(true, s); userLineOpen = false; agentLineOpen = false
+        _lines.value = _lines.value + Line(true, s)
+        userIdx = -1; userTakesPartials = false; agentIdx = -1
         Beacon.send("typed-${s.length}")
         if (!geminiReady || !sendContent(s)) pendingText += s
     }
@@ -153,7 +160,7 @@ object GadkVoice {
         }
         val my = epoch.incrementAndGet()
         _active.value = true; _caption.value = ""; _answering.value = false
-        _lines.value = emptyList(); userLineOpen = false; agentLineOpen = false; geminiReady = false
+        _lines.value = emptyList(); userIdx = -1; userTakesPartials = false; agentIdx = -1; geminiReady = false
         newAgentTurn = true; turnDone = true
         _stageText.value = "Connecting to server…"
         _connectStage.value = "loaded25"
@@ -484,27 +491,65 @@ object GadkVoice {
             val t = it.optString("text")
             if (t.isNotEmpty()) {
                 val l = _lines.value
-                _lines.value = if (userLineOpen && l.lastOrNull()?.user == true)
-                    l.dropLast(1) + Line(true, if (it.optBoolean("finished")) t.trim() else l.last().text + t)
-                else l + Line(true, t.trim())
-                userLineOpen = !it.optBoolean("finished")
+                if (it.optBoolean("finished")) {
+                    val at = finalTarget(l, true, userIdx, t)
+                    _lines.value = if (at >= 0) l.replaceAt(at, Line(true, t.trim())) else l + Line(true, t.trim())
+                    userIdx = -1; userTakesPartials = false
+                } else if (userTakesPartials && userIdx in l.indices) {
+                    _lines.value = l.replaceAt(userIdx, Line(true, l[userIdx].text + t))
+                } else {
+                    _lines.value = l + Line(true, t.trim())
+                    userIdx = l.size; userTakesPartials = true
+                }
             }
         }
         ev.optJSONObject("outputTranscription")?.let { ot ->
             val t = ot.optString("text")
             if (t.isNotEmpty()) {
-                if (newAgentTurn) { _caption.value = ""; newAgentTurn = false }
-                _caption.value = if (ot.optBoolean("finished")) t else _caption.value + t
-                _answering.value = true
-                userLineOpen = false
+                val fin = ot.optBoolean("finished")
                 val l = _lines.value
-                val line = Line(false, _caption.value.trim())
-                _lines.value = (if (agentLineOpen && l.lastOrNull()?.user == false) l.dropLast(1) else l) + line
-                agentLineOpen = true
+                userTakesPartials = false        // the user's bubble stays open for its final text only
+                if (fin) {
+                    val at = finalTarget(l, false, agentIdx, t)
+                    // the live caption takes it only if it is THIS turn's final, not a late one
+                    if (at < 0 || (!newAgentTurn && (agentIdx < 0 || at == agentIdx))) {
+                        _caption.value = t; _answering.value = true
+                    }
+                    _lines.value = if (at >= 0) l.replaceAt(at, Line(false, t.trim())) else l + Line(false, t.trim())
+                    if (at == agentIdx || at < 0) agentIdx = -1
+                } else {
+                    if (newAgentTurn) { _caption.value = ""; newAgentTurn = false }
+                    _caption.value = _caption.value + t
+                    _answering.value = true
+                    val line = Line(false, _caption.value.trim())
+                    if (agentIdx in l.indices) _lines.value = l.replaceAt(agentIdx, line)
+                    else { _lines.value = l + line; agentIdx = l.size }
+                }
             }
         }
-        if (ev.optBoolean("turnComplete")) { turnDone = true; newAgentTurn = true; agentLineOpen = false; settleAnswering() }
+        if (ev.optBoolean("turnComplete")) { turnDone = true; newAgentTurn = true; agentIdx = -1; settleAnswering() }
     }
+
+    /**
+     * Where a `finished` transcript goes: the recent bubble of that side whose words it
+     * continues (it repeats the turn's partials, maybe re-punctuated), else the open bubble.
+     * -1 = it's new text — append it.
+     */
+    private fun finalTarget(l: List<Line>, user: Boolean, open: Int, text: String): Int {
+        val fin = norm(text)
+        if (fin.isEmpty()) return open.takeIf { it in l.indices && l[it].user == user } ?: -1
+        // newest first, a few bubbles back: a late final may trail the other side's bubble
+        for (i in l.indices.reversed().take(6)) {
+            if (l[i].user != user) continue
+            val have = norm(l[i].text)
+            if (have.isNotEmpty() && (fin.startsWith(have) || have.startsWith(fin))) return i
+        }
+        return open.takeIf { it in l.indices && l[it].user == user } ?: -1
+    }
+
+    private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+    private fun <T> List<T>.replaceAt(i: Int, v: T): List<T> = toMutableList().also { it[i] = v }
 
     /** Music tools: play (hand-off or keep_listening) and transport control. */
     private fun handleToolResponse(resp: JSONObject) {
