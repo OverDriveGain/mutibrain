@@ -76,6 +76,18 @@
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- Headset / car voice button (Bose and other Bluetooth headphones set to the
+                 phone's own assistant): Android asks for a VOICE_COMMAND handler, or the
+                 hands-free variant when the phone is locked. Listing both makes MyAgent
+                 selectable there. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.speech.action.VOICE_SEARCH_HANDS_FREE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <!-- the live conversation (GadkVoice) — keeps talking with the screen off -->

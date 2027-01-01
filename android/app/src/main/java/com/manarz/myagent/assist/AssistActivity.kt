@@ -170,7 +170,7 @@ private fun AssistPanel(signedIn: Boolean, onExpand: () -> Unit, onDismiss: () -
             // ---- the bees
             Box(Modifier.fillMaxWidth().height(220.dp)) {
                 AndroidView(
-                    factory = { c -> makeCritterWebView(c, ctl, "critter=swarm&nochat=1&pts=0.4") },
+                    factory = { c -> makeCritterWebView(c, ctl, "critter=swarm&nochat=1&pts=0.3&pad=0.7") },
                     modifier = Modifier.fillMaxSize(),
                     onRelease = { it.destroy() },
                 )
